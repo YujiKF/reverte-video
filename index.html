@@ -20,9 +20,9 @@
   h2 { margin:0 0 .5rem; font-size:1.05rem; }
   p.sub { margin:0 0 1.25rem; color:var(--muted); font-size:.9rem; }
   input[type=url], input[type=password], select {
-    width:100%; padding:.7rem .8rem; font:inherit; color:inherit; background:transparent;
+    width:100%; padding:.7rem .8rem; font:inherit; color:var(--fg); background-color:var(--card);
     border:1px solid var(--border); border-radius:8px; }
-  select option { color:#1b1f24; }
+  select, select option { background-color:var(--card); color:var(--fg); }
   input:focus, select:focus { outline:2px solid var(--accent); border-color:transparent; }
   .row { display:flex; gap:.75rem; margin:.9rem 0; align-items:end; flex-wrap:wrap; }
   .row label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:.2rem; }
@@ -42,8 +42,9 @@
   ol#steps li.active { color:var(--fg); border-color:var(--accent); font-weight:600; }
   ol#steps li.done { color:var(--ok); border-color:var(--ok); }
   progress { width:100%; height:.6rem; margin-top:.6rem; }
-  #status { margin-top:.75rem; min-height:1.5em; }
-  #status.error { color:var(--err); }
+  main, #status, .note, #keybox p { min-width:0; overflow-wrap:anywhere; word-break:break-word; }
+  #status { margin-top:.75rem; min-height:1.5em; white-space:normal; }
+  #status.error, .note.error { color:var(--err); }
   #result { margin-top:1.25rem; }
   #prompt { margin:.5rem 0; padding:1rem; max-height:60vh; overflow:auto; white-space:pre-wrap;
             word-break:break-word; background:var(--code); border:1px solid var(--border);
@@ -75,7 +76,7 @@
                   placeholder="Cole a chave aqui" aria-label="Chave do Gemini"></div>
       <button type="button" id="savekey" class="ghost">Salvar chave</button>
     </div>
-    <div id="keymsg" class="note" role="status"></div>
+    <div id="keymsg" class="note" role="alert"></div>
   </section>
 
   <form id="form">
@@ -186,6 +187,11 @@ async function poll(id) {
       $("bar").hidden = true;
       $("steps").hidden = true;
       show(job.message, "error");
+      if (job.key_rejected) {  // chave recusada: mostra o campo para colar outra
+        $("keybox").hidden = false;
+        $("keymsg").textContent = "";
+        $("key").focus();
+      }
       return finish();
     }
     setSteps(job.status);
@@ -246,18 +252,24 @@ $("form").addEventListener("submit", async (ev) => {
 
 $("savekey").addEventListener("click", async () => {
   const msg = $("keymsg");
-  msg.textContent = "Salvando…";
+  msg.className = "note";
+  msg.textContent = "Conferindo a chave com o Google…";
+  $("savekey").disabled = true;
   try {
-    const { ok, data } = await postJSON("/api/key", { key: $("key").value.trim() });
+    const { ok, data } = await postJSON("/api/key", { key: $("key").value });
     if (!ok) {
+      msg.className = "note error";
       msg.textContent = data.error || "Não consegui salvar a chave.";
       return;
     }
     $("key").value = "";
     $("keybox").hidden = true;
-    show("Chave salva. Agora é só colar o link.");
+    show(data.warning || "Chave salva. Agora é só colar o link.", data.warning ? "error" : "");
   } catch (e) {
+    msg.className = "note error";
     msg.textContent = "Não consegui falar com o servidor local.";
+  } finally {
+    $("savekey").disabled = false;
   }
 });
 

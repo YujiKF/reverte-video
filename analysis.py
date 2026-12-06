@@ -36,6 +36,13 @@ class AnalysisError(Exception):
     """Falha na análise; a mensagem já é legível para o usuário (pt-BR)."""
 
 
+class KeyRejected(AnalysisError):
+    """O Google recusou a chave da API (a origem da chave é explicada em app.py)."""
+
+
+KEY_CHECK_TIMEOUT_MS = 8000
+
+
 _FLASH_RE = re.compile(r"^gemini-(\d+(?:\.\d+)*)-flash$")  # sem lite/tts/preview/latest etc.
 _discovered_model: str | None = None  # escolhido via models.list() após um 404 (só em memória)
 
@@ -358,8 +365,29 @@ def build_markdown(data: dict, lang: str, references: list[tuple[float, str]] | 
 # --------------------------------------------------------------------------- Gemini
 
 
-def make_client(api_key: str):
-    return genai.Client(api_key=api_key)
+def make_client(api_key: str, timeout_ms: int | None = None):
+    options = types.HttpOptions(timeout=timeout_ms) if timeout_ms else None
+    return genai.Client(api_key=api_key, http_options=options)
+
+
+def is_key_rejection(exc: Exception) -> bool:
+    """401/403, ou 400 dizendo que a chave é inválida."""
+    code = getattr(exc, "code", None)
+    text = str(getattr(exc, "message", "") or exc).lower()
+    return code in (401, 403) or (code == 400 and ("api key" in text or "api_key" in text))
+
+
+def check_api_key(api_key: str) -> str:
+    """Chamada barata (primeiro modelo da lista, timeout curto).
+
+    Devolve "ok", "rejected" (o Google recusou) ou "unknown" (rede/5xx: não deu para conferir).
+    """
+    try:
+        client = make_client(api_key, timeout_ms=KEY_CHECK_TIMEOUT_MS)
+        next(iter(client.models.list(config={"page_size": 1})), None)
+    except Exception as exc:  # noqa: BLE001 - classificamos qualquer falha do SDK
+        return "rejected" if is_key_rejection(exc) else "unknown"
+    return "ok"
 
 
 def _state(file_obj) -> str:
@@ -373,9 +401,8 @@ def explain_gemini_error(exc: Exception, api_key: str = "") -> str:
     raw = str(getattr(exc, "message", "") or exc)
     if api_key:
         raw = raw.replace(api_key, "***")
-    low = raw.lower()
     if isinstance(code, int):
-        if code in (401, 403) or (code == 400 and "api key" in low):
+        if is_key_rejection(exc):
             return "A chave do Gemini foi recusada (inválida ou sem permissão). Confira a chave."
         if code == 404:
             return f"Modelo do Gemini não encontrado ({model_name()}). Revise GEMINI_MODEL."
@@ -439,7 +466,8 @@ def analyze_video(
     except AnalysisError:
         raise
     except Exception as exc:  # noqa: BLE001 - qualquer falha do SDK vira mensagem legível
-        raise AnalysisError(explain_gemini_error(exc, api_key)) from None
+        error = KeyRejected if is_key_rejection(exc) else AnalysisError
+        raise error(explain_gemini_error(exc, api_key)) from None
     finally:
         if uploaded is not None and getattr(uploaded, "name", None):
             try:

@@ -28,6 +28,10 @@ Ambos devem passar antes de qualquer commit. Rodar: `python app.py --no-browser`
 - Login: `browser` no POST validado em `BROWSERS` (lista fixa) e `REVERTE_COOKIES_BROWSER`
   viram `cookiesfrombrowser` do yt-dlp. `requirements.txt` usa `yt-dlp[default,curl-cffi,deno]`
   (deno + yt-dlp-ejs para o YouTube).
+- Chave: aceita `[A-Za-z0-9_.-]` (chaves novas têm ponto), tira aspas/espaços das pontas e é
+  conferida com `analysis.check_api_key` (models.list, timeout curto) antes de gravar; recusada
+  pelo Google = não grava; erro de rede = grava com aviso. A chave do `.env` (página) vale sobre
+  a variável de ambiente (`get_api_key`). CSS: select/option usam `var(--card)`/`var(--fg)`.
 - A chave do Gemini nunca é logada nem devolvida (`/api/config` só diz se está configurada);
   fica em `.env` (gitignored, 600). O arquivo remoto do Gemini é sempre apagado (`finally`).
 - O Markdown é montado em código (`analysis.build_markdown`) a partir do JSON do modelo.

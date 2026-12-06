@@ -41,7 +41,8 @@ KEY_ENV = "GEMINI_API_KEY"
 _PARTIAL_SUFFIXES = (".part", ".ytdl", ".temp", ".tmp")
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _FILE_RE = re.compile(r"^(?:frame-[0-9]{1,2}\.jpg|prompt\.md)$")
-_KEY_RE = re.compile(r"^[A-Za-z0-9_\-]{20,200}$")
+_KEY_RE = re.compile(r"^[A-Za-z0-9_.\-]{20,400}$")  # chaves novas ("AQ.…") têm ponto
+_QUOTES = "\"'“”‘’`"
 BROWSERS = ("firefox", "chrome", "edge", "safari", "brave", "chromium", "opera", "vivaldi")
 _BLOCKED_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home", ".corp", ".intranet")
 
@@ -129,19 +130,45 @@ def load_env_file() -> None:
         return
     for line in text.splitlines():
         pair = _parse_env_line(line)
-        if pair and pair[0] and pair[1]:
+        if pair and pair[0] and pair[1] and pair[0] != KEY_ENV:  # a chave é tratada à parte
             os.environ.setdefault(*pair)
 
 
+def _file_key() -> str:
+    """Chave salva pela página no .env (vale sobre a variável de ambiente)."""
+    try:
+        text = env_file().read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    for line in text.splitlines():
+        pair = _parse_env_line(line)
+        if pair and pair[0] == KEY_ENV:
+            return pair[1].strip()
+    return ""
+
+
 def get_api_key() -> str:
-    return os.environ.get(KEY_ENV, "").strip()
+    return _file_key() or os.environ.get(KEY_ENV, "").strip()
+
+
+def key_source() -> str:
+    """"file" (salva pela página/.env), "env" (variável de ambiente do sistema) ou ""."""
+    if _file_key():
+        return "file"
+    return "env" if os.environ.get(KEY_ENV, "").strip() else ""
+
+
+def clean_api_key(key: object) -> str:
+    """Tira espaços e aspas das pontas; ValueError se o formato não for de uma chave."""
+    text = key.strip().strip(_QUOTES).strip() if isinstance(key, str) else ""
+    if not _KEY_RE.match(text):
+        raise ValueError("Chave inválida. Copie a chave inteira, sem espaços nem aspas.")
+    return text
 
 
 def save_api_key(key: object) -> None:
-    """Valida, grava no .env (permissão 600) e passa a usar a chave. Nunca ecoa a chave."""
-    if not isinstance(key, str) or not _KEY_RE.match(key.strip()):
-        raise ValueError("Chave inválida. Copie a chave inteira, sem espaços.")
-    key = key.strip()
+    """Grava no .env (permissão 600); a chave da página passa a valer. Nunca ecoa a chave."""
+    key = clean_api_key(key)
     path = env_file()
     try:
         old = path.read_text(encoding="utf-8").splitlines()
@@ -161,7 +188,6 @@ def save_api_key(key: object) -> None:
         path.chmod(0o600)
     except OSError:
         pass  # Windows: sem permissões POSIX
-    os.environ[KEY_ENV] = key
 
 
 def env_browser() -> str:
@@ -175,6 +201,7 @@ def config_view() -> dict:
         "browsers": list(BROWSERS),
         "ffmpeg": has_ffmpeg(),
         "gemini_configured": bool(get_api_key()),
+        "key_source": key_source(),
         "model": analysis.model_name(),
         "max_mb": max_bytes() // (1024 * 1024),
         "max_minutes": max_seconds() // 60,
@@ -271,11 +298,24 @@ def _update(job_id: str, **fields) -> None:
 
 
 def _redact(text: str) -> str:
-    key = get_api_key()
-    return text.replace(key, "***") if key else text
+    for key in (get_api_key(), os.environ.get(KEY_ENV, "").strip()):
+        if key:
+            text = text.replace(key, "***")
+    return text
 
 
 def friendly_error(exc: Exception) -> str:
+    if isinstance(exc, analysis.KeyRejected):
+        if key_source() == "env":
+            return (
+                "O Google recusou a chave do Gemini. Ela vem da variável de ambiente "
+                "GEMINI_API_KEY do sistema. Cole uma chave nova no campo da página (a chave "
+                "salva pela página passa a valer sobre a do ambiente) ou corrija a variável."
+            )
+        return (
+            "O Google recusou a chave do Gemini salva neste app. Cole uma chave nova no campo "
+            "abaixo (confira se copiou inteira em aistudio.google.com/apikey)."
+        )
     if isinstance(exc, VideoRejected | analysis.AnalysisError):
         return str(exc)
     msg = re.sub(r"\x1b\[[0-9;]*m", "", str(exc))
@@ -465,7 +505,12 @@ def run_job(job_id: str, url: str, lang: str, browser: str = "") -> None:
         )
     except Exception as exc:  # noqa: BLE001 - qualquer falha vira mensagem para o usuário
         shutil.rmtree(dest, ignore_errors=True)
-        _update(job_id, status="error", message=friendly_error(exc))
+        _update(
+            job_id,
+            status="error",
+            message=friendly_error(exc),
+            key_rejected=isinstance(exc, analysis.KeyRejected),
+        )
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -481,6 +526,7 @@ def start_job(url: str, lang: str, browser: str = "") -> str:
             "status": "queued",
             "progress": 0,
             "message": "Na fila…",
+            "key_rejected": False,
             "prompt": None,
             "frames": [],
         }
@@ -585,13 +631,32 @@ class Handler(BaseHTTPRequestHandler):
 
     def _post_key(self, data: dict) -> None:
         try:
-            save_api_key(data.get("key"))
+            key = clean_api_key(data.get("key"))
         except ValueError as exc:
             self._json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            return
+        verdict = analysis.check_api_key(key)  # chamada barata ao Gemini, antes de gravar
+        if verdict == "rejected":
+            self._json(
+                {
+                    "error": "O Google recusou essa chave. Confira se copiou inteira em "
+                    "aistudio.google.com/apikey."
+                },
+                HTTPStatus.BAD_REQUEST,
+            )
+            return
+        try:
+            save_api_key(key)
         except OSError:
             self._json({"error": "Não consegui gravar o arquivo .env."}, 500)
-        else:
-            self._json({"gemini_configured": True})
+            return
+        view = {"gemini_configured": True, "verified": verdict == "ok"}
+        if verdict != "ok":
+            view["warning"] = (
+                "Chave salva, mas não consegui conferi-la com o Google agora (rede ou "
+                "instabilidade). Se a geração falhar, confira a chave."
+            )
+        self._json(view)
 
     def _post_generate(self, data: dict) -> None:
         lang = data.get("lang", "en")
