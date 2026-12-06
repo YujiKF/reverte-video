@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>reverte-video</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f4f5f7; --card:#fff; --fg:#1b1f24; --muted:#657080;
+          --accent:#2563eb; --border:#d5d9e0; --err:#c62828; --ok:#1b7f3b; --code:#eef0f4; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2128; --fg:#e8ebef; --muted:#9aa4b2; --accent:#5b8def;
+            --border:#343b46; --err:#ff6b6b; --ok:#5fd68a; --code:#12151a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:grid; place-items:start center; padding:1rem;
+         background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { width:100%; max-width:760px; background:var(--card); border:1px solid var(--border);
+         border-radius:12px; padding:1.5rem; margin-top:2vh; }
+  h1 { margin:0 0 .25rem; font-size:1.4rem; }
+  h2 { margin:0 0 .5rem; font-size:1.05rem; }
+  p.sub { margin:0 0 1.25rem; color:var(--muted); font-size:.9rem; }
+  input[type=url], input[type=password], select {
+    width:100%; padding:.7rem .8rem; font:inherit; color:inherit; background:transparent;
+    border:1px solid var(--border); border-radius:8px; }
+  select option { color:#1b1f24; }
+  input:focus, select:focus { outline:2px solid var(--accent); border-color:transparent; }
+  .row { display:flex; gap:.75rem; margin:.9rem 0; align-items:end; flex-wrap:wrap; }
+  .row label { display:block; font-size:.85rem; color:var(--muted); margin-bottom:.2rem; }
+  .row > div { flex:1 1 180px; }
+  button { padding:.7rem 1rem; font:inherit; font-weight:600; color:#fff; cursor:pointer;
+           background:var(--accent); border:0; border-radius:8px; }
+  button.wide { width:100%; }
+  button.ghost { color:var(--accent); background:transparent; border:1px solid var(--accent); }
+  button:disabled { opacity:.55; cursor:progress; }
+  #keybox { margin:0 0 1rem; padding:1rem; border:1px solid var(--border); border-radius:8px; }
+  #keybox p { margin:.25rem 0 .75rem; font-size:.9rem; color:var(--muted); }
+  #keybox .row { margin:0; }
+  a { color:var(--accent); }
+  ol#steps { list-style:none; display:flex; gap:.4rem; padding:0; margin:1rem 0 0; flex-wrap:wrap; }
+  ol#steps li { flex:1 1 120px; padding:.4rem .5rem; font-size:.85rem; text-align:center;
+                border:1px solid var(--border); border-radius:8px; color:var(--muted); }
+  ol#steps li.active { color:var(--fg); border-color:var(--accent); font-weight:600; }
+  ol#steps li.done { color:var(--ok); border-color:var(--ok); }
+  progress { width:100%; height:.6rem; margin-top:.6rem; }
+  #status { margin-top:.75rem; min-height:1.5em; }
+  #status.error { color:var(--err); }
+  #result { margin-top:1.25rem; }
+  #prompt { margin:.5rem 0; padding:1rem; max-height:60vh; overflow:auto; white-space:pre-wrap;
+            word-break:break-word; background:var(--code); border:1px solid var(--border);
+            border-radius:8px; font:.85rem/1.5 ui-monospace, Menlo, Consolas, monospace; }
+  #thumbs { display:flex; gap:.6rem; flex-wrap:wrap; margin-top:.6rem; }
+  #thumbs figure { margin:0; font-size:.8rem; color:var(--muted); text-align:center; }
+  #thumbs img { display:block; max-width:150px; max-height:150px; border-radius:6px;
+                border:1px solid var(--border); }
+  .login { display:flex; gap:.5rem; align-items:center; font-size:.85rem; color:var(--muted); }
+  .login select { width:auto; padding:.25rem .4rem; font-size:.85rem; }
+  .note { margin:.75rem 0 0; font-size:.85rem; color:var(--muted); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>reverte-video</h1>
+  <p class="sub">Cole o link de um vídeo (YouTube, Shorts, Instagram, TikTok, X, Facebook, Reddit,
+    Vimeo…) e receba um prompt para recriar um vídeo original inspirado nele.</p>
+
+  <section id="keybox" hidden>
+    <h2>Chave do Gemini</h2>
+    <p>Falta a chave da API do Gemini (grátis).
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Gerar
+      uma chave no Google AI Studio</a>, cole abaixo e salve. Ela fica só neste computador, no
+      arquivo <code>.env</code>.</p>
+    <div class="row">
+      <div><input type="password" id="key" autocomplete="off" spellcheck="false"
+                  placeholder="Cole a chave aqui" aria-label="Chave do Gemini"></div>
+      <button type="button" id="savekey" class="ghost">Salvar chave</button>
+    </div>
+    <div id="keymsg" class="note" role="status"></div>
+  </section>
+
+  <form id="form">
+    <input type="url" id="url" placeholder="https://..." required autofocus
+           autocomplete="off" aria-label="Link do vídeo">
+    <div class="row">
+      <div>
+        <label for="lang">Idioma do prompt</label>
+        <select id="lang">
+          <option value="en" selected>English</option>
+          <option value="pt">Português</option>
+        </select>
+      </div>
+      <div><button type="submit" id="go" class="wide">Gerar prompt</button></div>
+    </div>
+    <div class="login">
+      <label for="browser">Usar login do navegador:</label>
+      <select id="browser" title="Só se o YouTube/Instagram pedir login (veja o README)">
+        <option value="" selected>nenhum</option>
+        <option value="firefox">Firefox</option>
+        <option value="chrome">Chrome</option>
+        <option value="edge">Edge</option>
+        <option value="safari">Safari</option>
+        <option value="brave">Brave</option>
+      </select>
+    </div>
+  </form>
+
+  <ol id="steps" hidden>
+    <li data-step="downloading">1. Baixando</li>
+    <li data-step="uploading">2. Enviando ao Gemini</li>
+    <li data-step="analyzing">3. Analisando</li>
+    <li data-step="done">4. Pronto</li>
+  </ol>
+  <progress id="bar" max="100" value="0" hidden></progress>
+  <div id="status" role="status" aria-live="polite"></div>
+
+  <section id="result" hidden>
+    <h2>Prompt</h2>
+    <button type="button" id="copy">Copiar prompt</button>
+    <pre id="prompt"></pre>
+    <div id="frameswrap" hidden>
+      <h2>Quadros de referência</h2>
+      <div id="thumbs"></div>
+    </div>
+  </section>
+
+  <p class="note">Privacidade: o vídeo baixado é enviado ao Google (Gemini) para análise e apagado
+    de lá ao final. Use só vídeos que você tem direito de usar como referência.</p>
+  <p id="ffnote" class="note" hidden>ffmpeg não encontrado: não será possível extrair os quadros de
+    referência.</p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const STEPS = ["downloading", "uploading", "analyzing", "done"];
+let timer = null;
+
+function show(text, kind) {
+  $("status").textContent = text;
+  $("status").className = kind || "";
+}
+
+function setSteps(status) {
+  const idx = STEPS.indexOf(status);
+  $("steps").hidden = false;
+  document.querySelectorAll("#steps li").forEach((li) => {
+    const i = STEPS.indexOf(li.dataset.step);
+    li.className = status === "done" || i < idx ? "done" : i === idx ? "active" : "";
+  });
+}
+
+function finish() {
+  clearTimeout(timer);
+  $("go").disabled = false;
+}
+
+function renderResult(job) {
+  $("prompt").textContent = job.prompt || "";
+  const thumbs = $("thumbs");
+  thumbs.replaceChildren();
+  for (const f of job.frames || []) {
+    const fig = document.createElement("figure");
+    const link = document.createElement("a");
+    link.href = f.url;
+    link.target = "_blank";
+    link.rel = "noopener";
+    const img = document.createElement("img");
+    img.src = f.url;
+    img.alt = "Quadro em " + f.time;
+    img.loading = "lazy";
+    link.appendChild(img);
+    const cap = document.createElement("figcaption");
+    cap.textContent = f.time;
+    fig.append(link, cap);
+    thumbs.appendChild(fig);
+  }
+  $("frameswrap").hidden = !(job.frames || []).length;
+  $("result").hidden = false;
+}
+
+async function poll(id) {
+  try {
+    const r = await fetch("/api/status/" + id);
+    const job = await r.json();
+    if (!r.ok) throw new Error(job.error || "Falha ao consultar o status.");
+    $("bar").value = job.progress;
+    if (job.status === "error") {
+      $("bar").hidden = true;
+      $("steps").hidden = true;
+      show(job.message, "error");
+      return finish();
+    }
+    setSteps(job.status);
+    if (job.status === "done") {
+      $("bar").hidden = true;
+      show("Pronto! Copie o prompt abaixo.");
+      renderResult(job);
+      return finish();
+    }
+    show(job.message);
+    timer = setTimeout(() => poll(id), 1000);
+  } catch (e) {
+    $("bar").hidden = true;
+    show(e.message, "error");
+    finish();
+  }
+}
+
+async function postJSON(path, body) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await r.json().catch(() => ({}));
+  return { ok: r.ok, data };
+}
+
+$("form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  clearTimeout(timer);
+  $("result").hidden = true;
+  $("steps").hidden = true;
+  $("bar").value = 0;
+  $("bar").hidden = true;
+  $("go").disabled = true;
+  localStorage.setItem("reverte-lang", $("lang").value);
+  localStorage.setItem("reverte-browser", $("browser").value);
+  show("Enviando…");
+  try {
+    const { ok, data } = await postJSON("/api/generate", {
+      url: $("url").value.trim(),
+      lang: $("lang").value,
+      browser: $("browser").value,
+    });
+    if (!ok) {
+      show(data.error || "Erro ao iniciar.", "error");
+      return finish();
+    }
+    $("bar").hidden = false;
+    setSteps("downloading");
+    poll(data.id);
+  } catch (e) {
+    show("Não consegui falar com o servidor local.", "error");
+    finish();
+  }
+});
+
+$("savekey").addEventListener("click", async () => {
+  const msg = $("keymsg");
+  msg.textContent = "Salvando…";
+  try {
+    const { ok, data } = await postJSON("/api/key", { key: $("key").value.trim() });
+    if (!ok) {
+      msg.textContent = data.error || "Não consegui salvar a chave.";
+      return;
+    }
+    $("key").value = "";
+    $("keybox").hidden = true;
+    show("Chave salva. Agora é só colar o link.");
+  } catch (e) {
+    msg.textContent = "Não consegui falar com o servidor local.";
+  }
+});
+
+$("copy").addEventListener("click", async () => {
+  const text = $("prompt").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const range = document.createRange();
+    range.selectNodeContents($("prompt"));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand("copy");
+  }
+  $("copy").textContent = "Copiado!";
+  setTimeout(() => { $("copy").textContent = "Copiar prompt"; }, 1500);
+});
+
+const savedLang = localStorage.getItem("reverte-lang");
+if (savedLang === "en" || savedLang === "pt") $("lang").value = savedLang;
+
+const savedBrowser = localStorage.getItem("reverte-browser");
+if ([...$("browser").options].some((o) => o.value === savedBrowser)) $("browser").value = savedBrowser;
+
+fetch("/api/config").then((r) => r.json()).then((c) => {
+  if (!$("browser").value && [...$("browser").options].some((o) => o.value === c.cookies_browser)) {
+    $("browser").value = c.cookies_browser;
+  }
+  $("keybox").hidden = c.gemini_configured;
+  $("ffnote").hidden = c.ffmpeg;
+}).catch(() => {});
+</script>
+</body>
+</html>
