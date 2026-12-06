@@ -8,12 +8,15 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yt_dlp
 
 import analysis
 import app
+
+REAL_CHECK = analysis.check_api_key  # a fixture autouse troca por um falso; aqui é o real
 
 # --------------------------------------------------------------------------- validate_url
 
@@ -180,7 +183,7 @@ def test_save_api_key_writes_env_with_600_and_uses_it():
 
 
 @pytest.mark.parametrize("bad", [None, 5, "", "curta", "a b" * 10, "chave\nINJECAO=1" + "x" * 20,
-                                 "x" * 300, "a" * 19 + "é"])
+                                 "x" * 500, "a" * 19 + "é", 'AIza"inner"quote' + "x" * 20])
 def test_save_api_key_rejects_invalid(bad):
     with pytest.raises(ValueError):
         app.save_api_key(bad)
@@ -193,9 +196,9 @@ def test_load_env_file_does_not_override_environment(monkeypatch):
     monkeypatch.setenv("GEMINI_MODEL", "do-ambiente")
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     app.load_env_file()
-    assert os.environ["GEMINI_API_KEY"] == "do-arquivo"
     assert os.environ["GEMINI_MODEL"] == "do-ambiente"
-    monkeypatch.delenv("GEMINI_API_KEY")
+    assert "GEMINI_API_KEY" not in os.environ  # a chave é lida do arquivo por get_api_key
+    assert app.get_api_key() == "do-arquivo"
 
 
 # --------------------------------------------------------------------------- servidor + falsos
@@ -279,7 +282,7 @@ def fakes(monkeypatch):
     FakeYDL.info = {"title": "t", "duration": 9, "requested_formats": [{"filesize": 1000}]}
     monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
     files, models = FakeFiles(), FakeModels(result=GEMINI_RESULT)
-    monkeypatch.setattr(analysis, "make_client", lambda key: FakeClient(files, models))
+    monkeypatch.setattr(analysis, "make_client", lambda key, **kw: FakeClient(files, models))
     monkeypatch.setattr(analysis, "POLL_SECONDS", 0)
 
     def fake_frames(video, timestamps, dest):
@@ -366,7 +369,7 @@ def test_config_reads_limits_and_model_from_env(base_url, monkeypatch):
 
 def test_post_key_saves_env_and_never_echoes(base_url):
     status, body, _ = request(base_url, "/api/key", {"key": KEY})
-    assert status == 200 and json.loads(body) == {"gemini_configured": True}
+    assert status == 200 and json.loads(body) == {"gemini_configured": True, "verified": True}
     assert KEY.encode() not in body
     assert f"GEMINI_API_KEY={KEY}" in app.env_file().read_text()
     _, body, _ = request(base_url, "/api/config")
@@ -619,3 +622,164 @@ def test_unreadable_browser_cookies_message(base_url, fakes):
     _, data = post_generate(base_url, browser="chrome")
     message = wait_job(base_url, data["id"])["message"]
     assert "cookies do navegador" in message and "Firefox" in message
+
+
+# ----------------------------------------------------------------- chave: formato e Google
+
+DOTTED = "AQ.Ab8RN6" + "x" * 40 + ".y-z_9"
+
+
+class GoogleError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+class ListingClient:
+    """Cliente falso só com models.list(); registra como foi chamado."""
+
+    def __init__(self, error=None):
+        self.error, self.list_kwargs, self.timeout = error, None, None
+        self.models = self
+
+    def list(self, **kwargs):
+        self.list_kwargs = kwargs
+        if self.error:
+            raise self.error
+        return iter([SimpleNamespace(name="models/gemini-3.8-flash")])
+
+
+@pytest.fixture
+def key_check(monkeypatch):
+    """Usa a checagem real da chave, com um cliente falso (sem rede)."""
+    monkeypatch.setattr(analysis, "check_api_key", REAL_CHECK)
+    holder = SimpleNamespace(client=ListingClient(), keys=[])
+
+    def make(key, timeout_ms=None):
+        holder.keys.append(key)
+        holder.client.timeout = timeout_ms
+        return holder.client
+
+    monkeypatch.setattr(analysis, "make_client", make)
+    return holder
+
+
+def test_key_with_dots_is_accepted_and_saved(base_url, key_check):
+    status, body, _ = request(base_url, "/api/key", {"key": DOTTED})
+    assert status == 200 and json.loads(body)["verified"] is True
+    assert DOTTED.encode() not in body
+    assert f"GEMINI_API_KEY={DOTTED}\n" in app.env_file().read_text()
+    assert key_check.client.list_kwargs == {"config": {"page_size": 1}}  # uma chamada barata
+    assert 0 < key_check.client.timeout <= 10_000  # timeout curto
+
+
+@pytest.mark.parametrize("raw", [f"  {DOTTED}  ", f'"{DOTTED}"', f"'{DOTTED}'", f" “{DOTTED}” "])
+def test_key_surrounding_spaces_and_quotes_are_removed(base_url, key_check, raw):
+    status, _, _ = request(base_url, "/api/key", {"key": raw})
+    assert status == 200
+    assert app.env_file().read_text() == f"GEMINI_API_KEY={DOTTED}\n"
+    assert key_check.keys == [DOTTED]
+
+
+@pytest.mark.parametrize(
+    "bad", ["AQ.abc def" + "x" * 20, DOTTED + "\nOUTRA=1", 'AQ."' + "x" * 25, "curta.demais"]
+)
+def test_key_with_inner_space_quote_or_newline_is_refused(base_url, key_check, bad):
+    status, body, _ = request(base_url, "/api/key", {"key": bad})
+    assert status == 400 and not app.env_file().exists()
+    assert key_check.keys == []  # nem chega a perguntar ao Google
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GoogleError(400, "API key not valid. Please pass a valid API key."),
+        GoogleError(401, "unauthenticated"),
+        GoogleError(403, "permission denied"),
+    ],
+)
+def test_key_refused_by_google_is_not_saved(base_url, key_check, error):
+    key_check.client.error = error
+    app.env_file().write_text("OUTRA=1\n")
+    status, body, _ = request(base_url, "/api/key", {"key": DOTTED})
+    msg = json.loads(body)["error"]
+    assert status == 400
+    assert msg == (
+        "O Google recusou essa chave. Confira se copiou inteira em aistudio.google.com/apikey."
+    )
+    assert DOTTED.encode() not in body
+    assert app.env_file().read_text() == "OUTRA=1\n"  # nada gravado
+    assert app.get_api_key() == ""
+
+
+@pytest.mark.parametrize(
+    "error",
+    [ConnectionError("sem rede"), TimeoutError(), GoogleError(503, "overloaded"),
+     GoogleError(429, "quota"), GoogleError(400, "algo diferente")],
+)
+def test_key_saved_with_warning_when_google_cannot_be_reached(base_url, key_check, error):
+    key_check.client.error = error
+    status, body, _ = request(base_url, "/api/key", {"key": DOTTED})
+    data = json.loads(body)
+    assert status == 200 and data["gemini_configured"] is True and data["verified"] is False
+    assert "não consegui conferi-la" in data["warning"]
+    assert DOTTED.encode() not in body
+    assert f"GEMINI_API_KEY={DOTTED}" in app.env_file().read_text()
+
+
+def test_page_key_prevails_over_environment_key(base_url, fakes, key_check, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "ENV" + "e" * 30)
+    cfg = json.loads(request(base_url, "/api/config")[1])
+    assert cfg["key_source"] == "env"
+
+    assert request(base_url, "/api/key", {"key": DOTTED})[0] == 200
+    assert app.get_api_key() == DOTTED and app.key_source() == "file"
+    assert os.environ["GEMINI_API_KEY"] == "ENV" + "e" * 30  # variável do sistema intacta
+    assert json.loads(request(base_url, "/api/config")[1])["key_source"] == "file"
+
+    app.load_env_file()  # "reiniciar": a do arquivo continua valendo
+    assert app.get_api_key() == DOTTED
+
+    seen = []
+    monkeypatch.setattr(
+        analysis, "make_client",
+        lambda key, **kw: (seen.append(key), FakeClient(fakes.files, fakes.models))[1],
+    )
+    _, data = post_generate(base_url)
+    assert wait_job(base_url, data["id"])["status"] == "done"
+    assert seen == [DOTTED]
+
+
+def test_rejected_env_key_message_names_the_environment_variable(base_url, fakes, monkeypatch):
+    fakes.models.error = GoogleError(403, "API key not valid")
+    _, data = post_generate(base_url)
+    job = wait_job(base_url, data["id"])
+    assert job["status"] == "error" and job["key_rejected"] is True
+    assert "variável de ambiente GEMINI_API_KEY do sistema" in job["message"]
+    assert "passa a valer sobre a do ambiente" in job["message"]
+    assert KEY not in json.dumps(job)
+    assert fakes.files.deleted == ["files/x"]
+
+
+def test_rejected_saved_key_message_asks_for_a_new_one(base_url, fakes, key_check, monkeypatch):
+    request(base_url, "/api/key", {"key": DOTTED})
+    client = FakeClient(fakes.files, fakes.models)
+    monkeypatch.setattr(analysis, "make_client", lambda key, **kw: client)
+    fakes.models.error = GoogleError(400, "API key not valid. Please pass a valid API key.")
+    _, data = post_generate(base_url)
+    job = wait_job(base_url, data["id"])
+    assert job["key_rejected"] is True and "salva neste app" in job["message"]
+    assert "variável de ambiente" not in job["message"]
+    assert DOTTED not in json.dumps(job)
+
+
+def test_other_errors_do_not_flag_key_as_rejected(base_url, fakes):
+    fakes.models.error = GoogleError(429, "quota")
+    _, data = post_generate(base_url)
+    assert wait_job(base_url, data["id"])["key_rejected"] is False
+
+
+def test_index_select_uses_theme_colors():
+    html = (app.BASE_DIR / "index.html").read_text(encoding="utf-8")
+    assert "#1b1f24" not in html.split("</style>")[0].split("select option")[-1][:60]
+    assert "select, select option { background-color:var(--card); color:var(--fg); }" in html

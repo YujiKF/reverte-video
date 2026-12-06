@@ -185,7 +185,7 @@ def video(tmp_path) -> Path:
 
 
 def patch_client(monkeypatch, files, models):
-    monkeypatch.setattr(analysis, "make_client", lambda key: FakeClient(files, models))
+    monkeypatch.setattr(analysis, "make_client", lambda key, **kw: FakeClient(files, models))
     monkeypatch.setattr(analysis, "POLL_SECONDS", 0)
 
 

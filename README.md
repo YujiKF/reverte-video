@@ -35,7 +35,12 @@ do prompt e clique em **Gerar prompt**.
 3. Cole na página do app (campo "Chave do Gemini") e clique em **Salvar chave**. Ela é gravada
    no arquivo `.env` desta pasta (ignorado pelo git, permissão 600) e nunca volta para a página.
 
-Também dá para definir a variável de ambiente `GEMINI_API_KEY` antes de abrir o app. A cota grátis
+Ao salvar, o app confere a chave com o Google (uma chamada barata); se ele a recusar, nada é
+gravado. Se não for possível conferir (sem rede, instabilidade), a chave é salva com um aviso.
+As chaves novas do AI Studio (ex.: `AQ.…`, com ponto) são aceitas.
+
+Também dá para definir a variável de ambiente `GEMINI_API_KEY` antes de abrir o app; a chave
+salva pela página tem prioridade sobre a do ambiente. A cota grátis
 tem limites de uso; se estourar, o app avisa e basta tentar mais tarde.
 
 ## O que você recebe
